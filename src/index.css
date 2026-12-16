@@ -191,3 +191,90 @@ h1, h2, h3 { margin: 0; }
 .item .emoji { font-size: 28px; }
 .item .info { flex: 1; display: flex; flex-direction: column; text-align: left; }
 .item .info small { color: #8a6400; }
+
+
+/* ===== FOCUS GUARD ANDROID ===== */
+.guard-banner {
+  width: 100%;
+  background: #fff;
+  border: 2px solid #dfd3f8;
+  border-radius: 16px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.guard-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 700;
+  font-size: 14px;
+}
+.badge {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-weight: 700;
+}
+.badge.ok { background: #e3f7e8; color: #1f7a3d; }
+.badge.warn { background: #fff0d6; color: #9a5d00; }
+
+.guard-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #5b45a0;
+  cursor: pointer;
+}
+.guard-pill {
+  font-size: 12px;
+  font-weight: 700;
+  color: #5b45a0;
+  background: #ece6f7;
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(34, 24, 58, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 50;
+}
+.modal {
+  width: 100%;
+  max-width: 390px;
+  background: #faf7ff;
+  border-radius: 20px;
+  padding: 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+  box-shadow: 0 12px 32px rgba(34, 24, 58, 0.25);
+}
+.perm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.perm-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: #fff;
+  border-radius: 12px;
+  padding: 10px 12px;
+  text-align: left;
+  box-shadow: 0 2px 6px rgba(120, 90, 190, 0.08);
+}
+.perm-item b { display: block; font-size: 13px; }
+.perm-item small { display: block; font-size: 11px; color: #6b5d8f; }

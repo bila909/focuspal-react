@@ -1,4 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  consumePendingInterruption,
+  getGuardPermissions,
+  isAndroidNative,
+  onFocusInterrupted,
+  openDndSettings,
+  openOverlaySettings,
+  openUsageAccessSettings,
+  requestNotificationPermission,
+  startNativeFocus,
+  stopNativeFocus,
+} from './focusGuard'
 
 // ===== PENGATURAN =====
 // Ubah ke 1 untuk tes cepat (25 "menit" jadi 25 detik). Kembalikan ke 60 setelah tes.
@@ -164,8 +176,54 @@ export default function App() {
   const [minutes, setMinutes] = useState(25)
   const [lastSession, setLastSession] = useState(null)
   const [owned, setOwned] = useState(loadItems)
+  const [guardStatus, setGuardStatus] = useState(null)
+  const [pinningEnabled, setPinningEnabled] = useState(true)
+  const [failInfo, setFailInfo] = useState(null)
+  const [showGuardSetup, setShowGuardSetup] = useState(false)
+
+  const android = isAndroidNative()
+
+  const refreshGuardStatus = useCallback(() => {
+    if (!android) return
+    getGuardPermissions()
+      .then((status) => setGuardStatus(status))
+      .catch(() => {})
+  }, [android])
+
+  useEffect(() => {
+    refreshGuardStatus()
+    if (!android) return
+    function onVis() {
+      if (!document.hidden) refreshGuardStatus()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [android, refreshGuardStatus])
+
+  function startFocusSession() {
+    setFailInfo(null)
+    setShowGuardSetup(false)
+    if (android) {
+      startNativeFocus({
+        durationSeconds: minutes * SECONDS_PER_MINUTE,
+        enablePinning: pinningEnabled,
+      }).catch(() => {})
+    }
+    setScreen('focus')
+  }
+
+  function handleStartClick() {
+    if (android && (!guardStatus?.hasDndPermission || !guardStatus?.hasUsagePermission)) {
+      setShowGuardSetup(true)
+      return
+    }
+    startFocusSession()
+  }
 
   function handleFocusFinish() {
+    if (android) {
+      stopNativeFocus().catch(() => {})
+    }
     const session = {
       date: new Date().toISOString(),
       minutes,
@@ -174,6 +232,21 @@ export default function App() {
     saveSession(session)
     setLastSession(session)
     setScreen('done')
+  }
+
+  function handleFocusCancel() {
+    if (android) {
+      stopNativeFocus().catch(() => {})
+    }
+    setScreen('home')
+  }
+
+  function handleFocusInterrupt(info) {
+    if (android) {
+      stopNativeFocus().catch(() => {})
+    }
+    setFailInfo(info || null)
+    setScreen('failed')
   }
 
   function handleBuy(item) {
@@ -190,9 +263,25 @@ export default function App() {
           minutes={minutes}
           setMinutes={setMinutes}
           owned={owned}
-          onStart={() => setScreen('focus')}
+          android={android}
+          guardStatus={guardStatus}
+          pinningEnabled={pinningEnabled}
+          setPinningEnabled={setPinningEnabled}
+          onOpenSetup={() => setShowGuardSetup(true)}
+          onStart={handleStartClick}
           onProgress={() => setScreen('progress')}
           onRoom={() => setScreen('room')}
+        />
+      )}
+
+      {showGuardSetup && (
+        <GuardSetupModal
+          guardStatus={guardStatus}
+          pinningEnabled={pinningEnabled}
+          setPinningEnabled={setPinningEnabled}
+          onRefresh={refreshGuardStatus}
+          onContinue={startFocusSession}
+          onClose={() => setShowGuardSetup(false)}
         />
       )}
 
@@ -201,9 +290,11 @@ export default function App() {
           key="focus"
           mode="focus"
           totalSeconds={minutes * SECONDS_PER_MINUTE}
+          android={android}
+          dndActive={Boolean(guardStatus?.hasDndPermission)}
           onFinish={handleFocusFinish}
-          onCancel={() => setScreen('home')}
-          onInterrupt={() => setScreen('failed')}
+          onCancel={handleFocusCancel}
+          onInterrupt={handleFocusInterrupt}
         />
       )}
 
@@ -216,7 +307,11 @@ export default function App() {
       )}
 
       {screen === 'failed' && (
-        <Failed onRetry={() => setScreen('focus')} onHome={() => setScreen('home')} />
+        <Failed
+          failInfo={failInfo}
+          onRetry={startFocusSession}
+          onHome={() => setScreen('home')}
+        />
       )}
 
       {screen === 'break' && (
@@ -224,6 +319,8 @@ export default function App() {
           key="break"
           mode="break"
           totalSeconds={BREAK_MINUTES * SECONDS_PER_MINUTE}
+          android={android}
+          dndActive={false}
           onFinish={() => setScreen('home')}
           onCancel={() => setScreen('home')}
         />
@@ -239,12 +336,25 @@ export default function App() {
 }
 
 // ===== HALAMAN 1: HOME =====
-function Home({ minutes, setMinutes, owned, onStart, onProgress, onRoom }) {
+function Home({
+  minutes,
+  setMinutes,
+  owned,
+  android,
+  guardStatus,
+  pinningEnabled,
+  setPinningEnabled,
+  onOpenSetup,
+  onStart,
+  onProgress,
+  onRoom,
+}) {
   const sessions = loadSessions()
   const todayCount = sessions.filter((s) => isToday(s.date)).length
   const totalMinutes = sessions.reduce((a, s) => a + s.minutes, 0)
   const streak = calcStreak(sessions)
   const coins = getCoins(owned)
+  const ready = Boolean(guardStatus?.hasDndPermission && guardStatus?.hasUsagePermission)
 
   return (
     <div className="screen">
@@ -270,6 +380,28 @@ function Home({ minutes, setMinutes, owned, onStart, onProgress, onRoom }) {
         Start Focus
       </button>
 
+      {android && (
+        <div className="guard-banner">
+          <div className="guard-row">
+            <span>🛡️ Fokus Guard Android</span>
+            <span className={'badge ' + (ready ? 'ok' : 'warn')}>
+              {ready ? 'Siap' : 'Perlu Izin'}
+            </span>
+          </div>
+          <label className="guard-toggle">
+            <input
+              type="checkbox"
+              checked={pinningEnabled}
+              onChange={(e) => setPinningEnabled(e.target.checked)}
+            />
+            <span>Kunci layar di FocusPal (Screen Pinning)</span>
+          </label>
+          <button className="btn small ghost" onClick={onOpenSetup}>
+            Atur Izin Blokir Notifikasi & App
+          </button>
+        </div>
+      )}
+
       <div className="summary">
         Hari ini: <b>{todayCount}</b> sesi · Total: <b>{totalMinutes}</b> menit
       </div>
@@ -286,12 +418,112 @@ function Home({ minutes, setMinutes, owned, onStart, onProgress, onRoom }) {
   )
 }
 
+// ===== MODAL PENGATURAN IZIN ANDROID =====
+function GuardSetupModal({
+  guardStatus,
+  pinningEnabled,
+  setPinningEnabled,
+  onRefresh,
+  onContinue,
+  onClose,
+}) {
+  const hasDnd = Boolean(guardStatus?.hasDndPermission)
+  const hasUsage = Boolean(guardStatus?.hasUsagePermission)
+  const hasNotif = Boolean(guardStatus?.hasNotificationPermission)
+  const hasOverlay = Boolean(guardStatus?.hasOverlayPermission)
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal">
+        <h3>Izin Fokus Guard Android 🛡️</h3>
+        <p className="caption">
+          Aktifkan izin ini agar FocusPal bisa membungkam notifikasi aplikasi lain dan membatalkan
+          sesi otomatis jika kamu nekat membuka aplikasi lain.
+        </p>
+
+        <div className="perm-list">
+          <div className="perm-item">
+            <div>
+              <b>Jangan Ganggu (DND)</b>
+              <small>Membungkam notifikasi aplikasi lain saat fokus</small>
+            </div>
+            <button
+              className={'btn small ' + (hasDnd ? 'ghost' : 'primary')}
+              onClick={() => openDndSettings()}
+            >
+              {hasDnd ? 'Aktif ✓' : 'Aktifkan'}
+            </button>
+          </div>
+
+          <div className="perm-item">
+            <div>
+              <b>Akses Penggunaan App</b>
+              <small>Mendeteksi jika kamu membuka aplikasi lain</small>
+            </div>
+            <button
+              className={'btn small ' + (hasUsage ? 'ghost' : 'primary')}
+              onClick={() => openUsageAccessSettings()}
+            >
+              {hasUsage ? 'Aktif ✓' : 'Aktifkan'}
+            </button>
+          </div>
+
+          <div className="perm-item">
+            <div>
+              <b>Izin Notifikasi</b>
+              <small>Menampilkan status fokus & peringatan batal</small>
+            </div>
+            <button
+              className={'btn small ' + (hasNotif ? 'ghost' : 'primary')}
+              onClick={() => requestNotificationPermission().then(onRefresh)}
+            >
+              {hasNotif ? 'Aktif ✓' : 'Izinkan'}
+            </button>
+          </div>
+
+          <div className="perm-item">
+            <div>
+              <b>Tampil di Atas App Lain</b>
+              <small>Opsional: menarik kembali ke layar gagal jika keluar</small>
+            </div>
+            <button
+              className={'btn small ' + (hasOverlay ? 'ghost' : 'primary')}
+              onClick={() => openOverlaySettings()}
+            >
+              {hasOverlay ? 'Aktif ✓' : 'Atur'}
+            </button>
+          </div>
+        </div>
+
+        <label className="guard-toggle">
+          <input
+            type="checkbox"
+            checked={pinningEnabled}
+            onChange={(e) => setPinningEnabled(e.target.checked)}
+          />
+          <span>Kunci layar di FocusPal saat mulai (Screen Pinning)</span>
+        </label>
+
+        <div className="row">
+          <button className="btn primary" onClick={onContinue}>
+            {hasDnd && hasUsage ? 'Mulai Fokus' : 'Tetap Mulai'}
+          </button>
+          <button className="btn ghost" onClick={onClose}>
+            Tutup
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ===== HALAMAN 2: FOCUS SESSION (dan juga istirahat) =====
-function Timer({ mode, totalSeconds, onFinish, onCancel, onInterrupt }) {
+function Timer({ mode, totalSeconds, android, dndActive, onFinish, onCancel, onInterrupt }) {
   const [ms, setMs] = useState(totalSeconds * 1000)
   const [paused, setPaused] = useState(false)
   const msRef = useRef(ms) // sisa waktu terakhir (dipakai saat resume)
   const endRef = useRef(null) // waktu selesai
+  const interruptedRef = useRef(false)
 
   // Countdown
   useEffect(() => {
@@ -316,9 +548,47 @@ function Timer({ mode, totalSeconds, onFinish, onCancel, onInterrupt }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paused])
 
-  // Deteksi pergi dari tab/aplikasi saat fokus (versi web dari Deep Focus)
+  // Deteksi native Android: jika user nekat membuka aplikasi lain / keluar dari pin
   useEffect(() => {
-    if (mode !== 'focus' || paused) return
+    if (mode !== 'focus' || !android) return
+    let active = true
+    let removeListener = () => {}
+
+    function triggerOnce(info) {
+      if (!active || interruptedRef.current) return
+      interruptedRef.current = true
+      onInterrupt?.(info)
+    }
+
+    onFocusInterrupted((info) => triggerOnce(info)).then((unsub) => {
+      if (!active) {
+        unsub()
+      } else {
+        removeListener = unsub
+      }
+    })
+
+    function onResumeCheck() {
+      if (document.hidden) return
+      consumePendingInterruption()
+        .then((res) => {
+          if (res?.interrupted) triggerOnce(res)
+        })
+        .catch(() => {})
+    }
+
+    document.addEventListener('visibilitychange', onResumeCheck)
+    return () => {
+      active = false
+      removeListener()
+      document.removeEventListener('visibilitychange', onResumeCheck)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, android])
+
+  // Deteksi pergi dari tab di mode web browser (fallback non-Android)
+  useEffect(() => {
+    if (mode !== 'focus' || paused || android) return
     let hiddenAt = null
 
     function onVisibility() {
@@ -331,13 +601,13 @@ function Timer({ mode, totalSeconds, onFinish, onCancel, onInterrupt }) {
       hiddenAt = null
       const timeIsUp = endRef.current !== null && Date.now() >= endRef.current
       // Kalau waktu sudah habis selama pergi, biarkan countdown menyelesaikan sesi
-      if (!timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt()
+      if (!timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt?.({ reason: 'left_tab' })
     }
 
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, paused])
+  }, [mode, paused, android])
 
   const secs = Math.ceil(ms / 1000)
   const mm = String(Math.floor(secs / 60)).padStart(2, '0')
@@ -351,6 +621,11 @@ function Timer({ mode, totalSeconds, onFinish, onCancel, onInterrupt }) {
   return (
     <div className="screen">
       <h2>{isBreak ? 'Istirahat' : 'Focus Session'}</h2>
+      {!isBreak && android && (
+        <div className="guard-pill">
+          {dndActive ? '🔕 Notifikasi dibungkam · 🔒 Fokus dijaga' : '🔒 Fokus dijaga Android'}
+        </div>
+      )}
       <Mochi mood={mood} altMood={altMood} messages={messages} />
       <div className="time">
         {mm}:{ss}
@@ -390,14 +665,23 @@ function Done({ session, onHome, onBreak }) {
 }
 
 // ===== HALAMAN: SESI GAGAL (kabur dari aplikasi) =====
-function Failed({ onRetry, onHome }) {
+function Failed({ failInfo, onRetry, onHome }) {
+  let detail = `Kamu meninggalkan aplikasi lebih dari ${AWAY_LIMIT_SECONDS} detik, jadi sesi ini nggak dapat poin.`
+  if (failInfo?.appName) {
+    detail = `Kamu membuka ${failInfo.appName} saat fokus berlangsung, jadi timer dibatalkan dan kamu tidak mendapat hadiah.`
+  } else if (failInfo?.reason === 'unpinned') {
+    detail =
+      'Kamu melepas kunci layar (unpin) saat fokus berlangsung, jadi timer dibatalkan dan kamu tidak mendapat hadiah.'
+  } else if (failInfo?.reason === 'left_app' || failInfo?.reason === 'app_closed') {
+    detail =
+      'Kamu keluar dari FocusPal saat fokus berlangsung, jadi timer dibatalkan dan kamu tidak mendapat hadiah.'
+  }
+
   return (
     <div className="screen">
       <h2>Sesi terhenti 😢</h2>
       <Mochi mood="disturbed" messages={SAYS.failed} />
-      <p className="caption">
-        Kamu meninggalkan aplikasi lebih dari {AWAY_LIMIT_SECONDS} detik, jadi sesi ini nggak dapat poin.
-      </p>
+      <p className="caption">{detail}</p>
       <div className="row">
         <button className="btn primary" onClick={onRetry}>
           Coba lagi
