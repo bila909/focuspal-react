@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import {
   consumePendingInterruption,
   getGuardPermissions,
@@ -11,6 +11,7 @@ import {
   startNativeFocus,
   stopNativeFocus,
 } from './focusGuard'
+import { playAlarm, prepareAlarm } from './alarm'
 
 // ===== PENGATURAN =====
 // Ubah ke 1 untuk tes cepat (25 "menit" jadi 25 detik). Kembalikan ke 60 setelah tes.
@@ -21,14 +22,24 @@ const OPTIONS = [15, 25, 45]
 const SESSIONS_KEY = 'focuspal_sessions'
 const ITEMS_KEY = 'focuspal_items'
 
-const MOCHI = {
-  idle: '/mochi/mochi_idle.png',
-  focus: '/mochi/mochi_focus.png',
-  happy: '/mochi/mochi_happy.png',
-  disturbed: '/mochi/mochi_disturbed.png',
-  rest: '/mochi/mochi_rest.png',
-  reward: '/mochi/mochi_reward.png',
+// ===== KARAKTER (bisa dibuka pakai koin) =====
+// Gambar tiap karakter ada di public/<id>/<id>_<pose>.png
+// pose: idle, focus, happy, disturbed, rest, reward
+// Mau nambah karakter baru: taruh foldernya di public, lalu tambah satu baris di sini.
+const CHARACTERS = [
+  { id: 'mochi', name: 'Mochi', price: 0 },
+  { id: 'mochi-biru', name: 'Mochi Biru', price: 200 },
+  { id: 'mochi-pink', name: 'Mochi Pink', price: 250 },
+  { id: 'mochi-peach', name: 'Mochi Peach', price: 300 },
+]
+const CHARS_KEY = 'focuspal_chars' // karakter yang sudah dimiliki
+const CHAR_KEY = 'focuspal_char' // karakter yang sedang dipakai
+
+function charImg(id, pose) {
+  return `/${id}/${id}_${pose}.png`
 }
+
+const CharContext = createContext('mochi')
 
 // Dekorasi yang bisa dibeli di toko
 const ITEMS = [
@@ -44,27 +55,27 @@ const ITEMS = [
 
 // Kalimat-kalimat Mochi
 const SAYS = {
-  home: ['Halo! Ayo belajar bareng~', 'Hari ini mau fokus berapa lama?', 'Aku udah siap nih! 📚'],
+  home: ['Halo! Ayo belajar bareng~', 'Hari ini mau fokus berapa lama?', 'Aku udah siap nih!'],
   focus: [
-    'Semangat! Aku nemenin kamu 📖',
+    'Semangat! Aku nemenin kamu',
     'Dikit lagi, kamu pasti bisa!',
-    'HP-nya jangan dilirik dulu ya 👀',
-    'Kamu keren banget hari ini ✨',
+    'HP-nya jangan dilirik dulu ya',
+    'Kamu keren banget hari ini',
   ],
   paused: [
-    'Yah... kok berhenti? 😢',
+    'Yah... kok berhenti?',
     'Ayo lanjut dong, jangan lama-lama...',
-    'Aku capek nunggu nih 😤',
+    'Aku capek nunggu nih',
     'Resume yuk, tinggal dikit lagi!',
   ],
-  rest: ['Zzz... istirahat yang cukup ya', 'Regangin badan dulu 🙆', 'Minum air dulu gih 💧'],
-  done: ['Yeay! Kamu hebat! 🎉', 'Aku bangga sama kamu!', 'Nih bintang buat kamu ⭐'],
+  rest: ['Zzz... istirahat yang cukup ya', 'Regangin badan dulu', 'Minum air dulu gih'],
+  done: ['Yeay! Kamu hebat!', 'Aku bangga sama kamu!', 'Nih bintang buat kamu'],
   failed: [
-    'Kamu pergi ninggalin aku... 😢',
+    'Kamu pergi ninggalin aku...',
     'Aku sedih, jarum rajutku jatuh...',
     'Gapapa, coba lagi ya. Aku tunggu.',
   ],
-  room: ['Ini kamarku! Bagus kan? 🏠', 'Beli dekorasi biar kamarku makin lucu~'],
+  room: ['Ini kamarku! Bagus kan?', 'Beli dekorasi biar kamarku makin lucu~'],
 }
 
 // ===== PENYIMPANAN =====
@@ -106,10 +117,37 @@ function isToday(iso) {
 }
 
 // Koin sisa = semua poin yang didapat - harga barang yang sudah dibeli
+function loadChars() {
+  try {
+    const list = JSON.parse(localStorage.getItem(CHARS_KEY))
+    return Array.isArray(list) && list.length ? list : ['mochi']
+  } catch {
+    return ['mochi']
+  }
+}
+
+function saveChars(ids) {
+  localStorage.setItem(CHARS_KEY, JSON.stringify(ids))
+}
+
+function loadSelectedChar() {
+  const id = localStorage.getItem(CHAR_KEY)
+  return loadChars().includes(id) ? id : 'mochi'
+}
+
+function saveSelectedChar(id) {
+  localStorage.setItem(CHAR_KEY, id)
+}
+
+// Koin sisa = semua poin - harga dekorasi - harga karakter yang dibeli
 function getCoins(owned) {
   const earned = loadSessions().reduce((a, s) => a + s.points, 0)
-  const spent = owned.reduce((a, id) => a + (ITEMS.find((i) => i.id === id)?.price || 0), 0)
-  return earned - spent
+  const spentItems = owned.reduce((a, id) => a + (ITEMS.find((i) => i.id === id)?.price || 0), 0)
+  const spentChars = loadChars().reduce(
+    (a, id) => a + (CHARACTERS.find((c) => c.id === id)?.price || 0),
+    0,
+  )
+  return earned - spentItems - spentChars
 }
 
 // Streak = berapa hari berturut-turut ada sesi
@@ -130,6 +168,8 @@ function calcStreak(list) {
 // altMood  : pose selingan (muncul sebentar tiap 5 detik, misal angkat tangan)
 // messages : kalimat di balon chat, ganti tiap 4 detik
 function Mochi({ mood, size = 190, messages = [], altMood = null }) {
+  const charId = useContext(CharContext)
+  const char = CHARACTERS.find((c) => c.id === charId) || CHARACTERS[0]
   const [msgIndex, setMsgIndex] = useState(0)
   const [showAlt, setShowAlt] = useState(false)
 
@@ -164,13 +204,13 @@ function Mochi({ mood, size = 190, messages = [], altMood = null }) {
           {messages[msgIndex % messages.length]}
         </div>
       )}
-      <img key={shown} className={'mochi ' + shown} src={MOCHI[shown]} alt={`Mochi ${shown}`} width={size} />
+      <img key={shown} className={'mochi ' + shown} src={charImg(char.id, shown)} alt={`${char.name} ${shown}`} width={size} />
     </div>
   )
 }
 
 // ===== APLIKASI UTAMA =====
-export default function App() {
+function AppMain({ ownedChars, setOwnedChars, charId, setCharId }) {
   // home | focus | done | failed | break | progress | room
   const [screen, setScreen] = useState('home')
   const [minutes, setMinutes] = useState(25)
@@ -201,6 +241,7 @@ export default function App() {
   }, [android, refreshGuardStatus])
 
   function startFocusSession() {
+    prepareAlarm() // izinkan suara alarm (dipanggil dari klik tombol)
     setFailInfo(null)
     setShowGuardSetup(false)
     if (android) {
@@ -254,6 +295,21 @@ export default function App() {
     const next = [...owned, item.id]
     saveItems(next)
     setOwned(next)
+  }
+
+  function handleBuyChar(c) {
+    if (ownedChars.includes(c.id) || getCoins(owned) < c.price) return
+    const next = [...ownedChars, c.id]
+    saveChars(next)
+    setOwnedChars(next)
+    saveSelectedChar(c.id)
+    setCharId(c.id)
+  }
+
+  function handleSelectChar(c) {
+    if (!ownedChars.includes(c.id)) return
+    saveSelectedChar(c.id)
+    setCharId(c.id)
   }
 
   return (
@@ -321,7 +377,10 @@ export default function App() {
           totalSeconds={BREAK_MINUTES * SECONDS_PER_MINUTE}
           android={android}
           dndActive={false}
-          onFinish={() => setScreen('home')}
+          onFinish={() => {
+            playAlarm()
+            setScreen('home')
+          }}
           onCancel={() => setScreen('home')}
         />
       )}
@@ -329,9 +388,33 @@ export default function App() {
       {screen === 'progress' && <Progress owned={owned} onBack={() => setScreen('home')} />}
 
       {screen === 'room' && (
-        <Room owned={owned} onBuy={handleBuy} onBack={() => setScreen('home')} />
+        <Room
+          owned={owned}
+          onBuy={handleBuy}
+          ownedChars={ownedChars}
+          charId={charId}
+          onBuyChar={handleBuyChar}
+          onSelectChar={handleSelectChar}
+          onBack={() => setScreen('home')}
+        />
       )}
     </div>
+  )
+}
+
+export default function App() {
+  const [ownedChars, setOwnedChars] = useState(loadChars)
+  const [charId, setCharId] = useState(loadSelectedChar)
+
+  return (
+    <CharContext.Provider value={charId}>
+      <AppMain
+        ownedChars={ownedChars}
+        setOwnedChars={setOwnedChars}
+        charId={charId}
+        setCharId={setCharId}
+      />
+    </CharContext.Provider>
   )
 }
 
@@ -360,7 +443,7 @@ function Home({
     <div className="screen">
       <h1 className="logo">FocusPal 🌱</h1>
       <div className="coins">
-        🔥 {streak} hari &nbsp;·&nbsp; ⭐ {coins} koin
+         {streak} hari &nbsp;·&nbsp; {coins} koin
       </div>
       <Mochi mood="idle" altMood="happy" messages={SAYS.home} />
 
@@ -383,7 +466,7 @@ function Home({
       {android && (
         <div className="guard-banner">
           <div className="guard-row">
-            <span>🛡️ Fokus Guard Android</span>
+            <span>Fokus Guard Android</span>
             <span className={'badge ' + (ready ? 'ok' : 'warn')}>
               {ready ? 'Siap' : 'Perlu Izin'}
             </span>
@@ -408,7 +491,7 @@ function Home({
 
       <div className="row">
         <button className="btn ghost" onClick={onRoom}>
-          Ruang Mochi 🏠
+          Ruang Mochi
         </button>
         <button className="btn ghost" onClick={onProgress}>
           Progress
@@ -435,7 +518,7 @@ function GuardSetupModal({
   return (
     <div className="modal-backdrop">
       <div className="modal">
-        <h3>Izin Fokus Guard Android 🛡️</h3>
+        <h3>Izin Fokus Guard Android</h3>
         <p className="caption">
           Aktifkan izin ini agar FocusPal bisa membungkam notifikasi aplikasi lain dan membatalkan
           sesi otomatis jika kamu nekat membuka aplikasi lain.
@@ -623,7 +706,7 @@ function Timer({ mode, totalSeconds, android, dndActive, onFinish, onCancel, onI
       <h2>{isBreak ? 'Istirahat' : 'Focus Session'}</h2>
       {!isBreak && android && (
         <div className="guard-pill">
-          {dndActive ? '🔕 Notifikasi dibungkam · 🔒 Fokus dijaga' : '🔒 Fokus dijaga Android'}
+          {dndActive ? 'Notifikasi dibungkam · Fokus dijaga' : 'Fokus dijaga Android'}
         </div>
       )}
       <Mochi mood={mood} altMood={altMood} messages={messages} />
@@ -645,12 +728,18 @@ function Timer({ mode, totalSeconds, android, dndActive, onFinish, onCancel, onI
 
 // ===== HALAMAN 3: SESSION COMPLETED =====
 function Done({ session, onHome, onBreak }) {
+  // Bunyikan alarm saat sesi selesai (tunda sebentar biar mode Jangan Ganggu sempat dimatikan)
+  useEffect(() => {
+    const t = setTimeout(playAlarm, 700)
+    return () => clearTimeout(t)
+  }, [])
+
   return (
     <div className="screen">
-      <h2>Sesi berhasil! 🎉</h2>
+      <h2>Sesi berhasil!</h2>
       <Mochi mood="reward" altMood="happy" messages={SAYS.done} />
       <p className="caption">Durasi fokus: {session.minutes} menit</p>
-      <div className="reward">+{session.points} poin ⭐</div>
+      <div className="reward">+{session.points} poin</div>
 
       <div className="row">
         <button className="btn primary" onClick={onHome}>
@@ -679,7 +768,7 @@ function Failed({ failInfo, onRetry, onHome }) {
 
   return (
     <div className="screen">
-      <h2>Sesi terhenti 😢</h2>
+      <h2>Sesi terhenti</h2>
       <Mochi mood="disturbed" messages={SAYS.failed} />
       <p className="caption">{detail}</p>
       <div className="row">
@@ -694,25 +783,105 @@ function Failed({ failInfo, onRetry, onHome }) {
   )
 }
 
+// ===== KAMAR MOCHI (dekorasi diletakkan di tempat yang masuk akal) =====
+// kind : hang = digantung di langit-langit, wall = menempel di dinding,
+//        shelf = di atas rak, table = di atas meja, floor = di lantai
+// x, y : posisi dalam persen. y = garis tempat benda berdiri (bagian bawah benda)
+const SCENE = {
+  lamp: { kind: 'hang', x: 22, y: 27, size: 38 },
+  frame: { kind: 'wall', x: 44, y: 25, size: 44 },
+  books: { kind: 'shelf', x: 66, y: 40, size: 32 },
+  trophy: { kind: 'shelf', x: 87, y: 40, size: 32 },
+  clock: { kind: 'table', x: 79, y: 70, size: 30 },
+  cake: { kind: 'table', x: 91, y: 70, size: 30 },
+  plant: { kind: 'floor', x: 11, y: 90, size: 52 },
+  yarn: { kind: 'floor', x: 28, y: 94, size: 34 },
+}
+
+function RoomScene({ owned }) {
+  return (
+    <div className={'scene' + (owned.includes('lamp') ? ' lit' : '')}>
+      <div className="scene-wall" />
+      <div className="scene-floor" />
+      <div className="scene-baseboard" />
+      {owned.includes('lamp') && <div className="scene-glow" />}
+
+      {/* Perabot tetap: rak dinding, meja kecil, karpet */}
+      <div className="scene-plank" />
+      <div className="scene-table">
+        <span className="t-top" />
+        <span className="t-leg l" />
+        <span className="t-leg r" />
+      </div>
+      <div className="scene-rug" />
+
+      {/* Dekorasi: yang belum dibeli tampil samar sebagai petunjuk tempatnya */}
+      {ITEMS.map((item) => {
+        const s = SCENE[item.id]
+        if (!s) return null
+        const has = owned.includes(item.id)
+        const style =
+          s.kind === 'hang'
+            ? { left: s.x + '%', top: 0, height: s.y + '%', fontSize: s.size }
+            : { left: s.x + '%', top: s.y + '%', fontSize: s.size }
+        return (
+          <div
+            key={item.id}
+            className={'sitem k-' + s.kind + (has ? ' own' : ' ghost')}
+            style={style}
+            title={item.name}
+          >
+            {s.kind === 'hang' && <span className="cord" />}
+            <span className="emo">{item.emoji}</span>
+          </div>
+        )
+      })}
+
+      <div className="scene-mochi">
+        <Mochi mood="idle" altMood="happy" size={110} messages={SAYS.room} />
+      </div>
+    </div>
+  )
+}
+
 // ===== HALAMAN: RUANG MOCHI + TOKO =====
-function Room({ owned, onBuy, onBack }) {
+function Room({ owned, onBuy, ownedChars, charId, onBuyChar, onSelectChar, onBack }) {
   const coins = getCoins(owned)
 
   return (
     <div className="screen top">
-      <h2>Ruang Mochi 🏠</h2>
-      <div className="coins">⭐ {coins} koin</div>
+      <h2>Ruang Mochi</h2>
+      <div className="coins">{coins} koin</div>
 
-      <div className="room">
-        <div className="shelf">
-          {owned.length === 0 && <span className="empty">Kamar masih kosong...</span>}
-          {owned.map((id) => (
-            <span key={id} className="deco">
-              {ITEMS.find((i) => i.id === id)?.emoji}
-            </span>
-          ))}
-        </div>
-        <Mochi mood="idle" altMood="happy" size={120} messages={SAYS.room} />
+      <RoomScene owned={owned} />
+      {owned.length === 0 && (
+        <p className="caption">Kamarnya masih kosong. Beli dekorasi di toko ya ✨</p>
+      )}
+
+      <h3>Karakter</h3>
+      <div className="chars">
+        {CHARACTERS.map((c) => {
+          const has = ownedChars.includes(c.id)
+          const active = charId === c.id
+          const canBuy = coins >= c.price
+          return (
+            <div className={'char-card' + (active ? ' active' : '') + (has ? '' : ' locked')} key={c.id}>
+              <img src={charImg(c.id, 'idle')} alt={c.name} />
+              <b>{c.name}</b>
+              {active ? (
+                <span className="tag">Dipakai ✓</span>
+              ) : has ? (
+                <button className="btn small primary" onClick={() => onSelectChar(c)}>
+                  Pakai
+                </button>
+              ) : (
+                <button className="btn small primary" disabled={!canBuy} onClick={() => onBuyChar(c)}>
+                  {canBuy ? 'Beli ⭐ ' + c.price : '⭐ ' + c.price}
+                </button>
+              )}
+            </div>
+          )
+        })}
       </div>
 
       <h3>Toko</h3>
@@ -763,9 +932,9 @@ function Progress({ owned, onBack }) {
       <div className="stats">
         <div className="stat"><b>{list.length}</b><span>Total sesi</span></div>
         <div className="stat"><b>{totalMinutes}</b><span>Total menit</span></div>
-        <div className="stat"><b>{totalPoints}</b><span>Total poin ⭐</span></div>
+        <div className="stat"><b>{totalPoints}</b><span>Total poin</span></div>
         <div className="stat"><b>{todayCount}</b><span>Sesi hari ini</span></div>
-        <div className="stat"><b>{streak} 🔥</b><span>Streak hari</span></div>
+        <div className="stat"><b>{streak}</b><span>Streak hari</span></div>
         <div className="stat"><b>{coins}</b><span>Koin sisa</span></div>
       </div>
 
