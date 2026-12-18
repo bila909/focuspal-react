@@ -1,9 +1,3 @@
-import { useEffect, useRef, useState } from 'react'
-import {
-  clampFocusMinutes,
-  loadFocusPreferences,
-  saveFocusPreferences,
-} from './focusPreferences'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import {
   consumePendingInterruption,
@@ -18,6 +12,11 @@ import {
   stopNativeFocus,
 } from './focusGuard'
 import { playAlarm, prepareAlarm } from './alarm'
+import {
+  clampFocusMinutes,
+  loadFocusPreferences,
+  saveFocusPreferences,
+} from './focusPreferences'
 
 // ===== PENGATURAN =====
 // Ubah ke 1 untuk tes cepat (25 "menit" jadi 25 detik). Kembalikan ke 60 setelah tes.
@@ -227,6 +226,7 @@ function AppMain({ ownedChars, setOwnedChars, charId, setCharId }) {
   function updateFocusPreferences(patch) {
     setFocusPreferences((current) => saveFocusPreferences({ ...current, ...patch }))
   }
+
   const [guardStatus, setGuardStatus] = useState(null)
   const [pinningEnabled, setPinningEnabled] = useState(true)
   const [failInfo, setFailInfo] = useState(null)
@@ -445,15 +445,6 @@ function Home({
   socksReward,
   onPreferenceChange,
   owned,
-  onStart,
-  onProgress,
-  onRoom,
-}) {
-  const [durationInput, setDurationInput] = useState(String(minutes))
-function Home({
-  minutes,
-  setMinutes,
-  owned,
   android,
   guardStatus,
   pinningEnabled,
@@ -463,12 +454,12 @@ function Home({
   onProgress,
   onRoom,
 }) {
+  const [durationInput, setDurationInput] = useState(String(minutes))
   const sessions = loadSessions()
   const todayCount = sessions.filter((s) => isToday(s.date)).length
   const totalMinutes = sessions.reduce((a, s) => a + s.minutes, 0)
   const streak = calcStreak(sessions)
   const coins = getCoins(owned)
-
   useEffect(() => setDurationInput(String(minutes)), [minutes])
   const ready = Boolean(guardStatus?.hasDndPermission && guardStatus?.hasUsagePermission)
 
@@ -723,11 +714,12 @@ function Timer({
   category,
   deepFocus,
   socksReward,
+  android,
+  dndActive,
   onFinish,
   onCancel,
   onInterrupt,
 }) {
-function Timer({ mode, totalSeconds, android, dndActive, onFinish, onCancel, onInterrupt }) {
   const [ms, setMs] = useState(totalSeconds * 1000)
   const [paused, setPaused] = useState(false)
   const msRef = useRef(ms) // sisa waktu terakhir (dipakai saat resume)
@@ -810,15 +802,13 @@ function Timer({ mode, totalSeconds, android, dndActive, onFinish, onCancel, onI
       hiddenAt = null
       const timeIsUp = endRef.current !== null && Date.now() >= endRef.current
       // Kalau waktu sudah habis selama pergi, biarkan countdown menyelesaikan sesi
-      if (deepFocus && !timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt()
-      if (!timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt?.({ reason: 'left_tab' })
+      if (deepFocus && !timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt?.({ reason: 'left_tab' })
     }
 
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, paused, deepFocus])
-  }, [mode, paused, android])
+  }, [mode, paused, android, deepFocus])
 
   const secs = Math.ceil(ms / 1000)
   const mm = String(Math.floor(secs / 60)).padStart(2, '0')
