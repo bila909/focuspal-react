@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import {
+  clampFocusMinutes,
+  loadFocusPreferences,
+  saveFocusPreferences,
+} from './focusPreferences'
 
 // ===== PENGATURAN =====
 // Ubah ke 1 untuk tes cepat (25 "menit" jadi 25 detik). Kembalikan ke 60 setelah tes.
@@ -161,9 +166,14 @@ function Mochi({ mood, size = 190, messages = [], altMood = null }) {
 export default function App() {
   // home | focus | done | failed | break | progress | room
   const [screen, setScreen] = useState('home')
-  const [minutes, setMinutes] = useState(25)
+  const [focusPreferences, setFocusPreferences] = useState(loadFocusPreferences)
+  const { minutes, category, deepFocus, socksReward } = focusPreferences
   const [lastSession, setLastSession] = useState(null)
   const [owned, setOwned] = useState(loadItems)
+
+  function updateFocusPreferences(patch) {
+    setFocusPreferences((current) => saveFocusPreferences({ ...current, ...patch }))
+  }
 
   function handleFocusFinish() {
     const session = {
@@ -188,7 +198,11 @@ export default function App() {
       {screen === 'home' && (
         <Home
           minutes={minutes}
-          setMinutes={setMinutes}
+          setMinutes={(value) => updateFocusPreferences({ minutes: clampFocusMinutes(value) })}
+          category={category}
+          deepFocus={deepFocus}
+          socksReward={socksReward}
+          onPreferenceChange={updateFocusPreferences}
           owned={owned}
           onStart={() => setScreen('focus')}
           onProgress={() => setScreen('progress')}
@@ -201,6 +215,9 @@ export default function App() {
           key="focus"
           mode="focus"
           totalSeconds={minutes * SECONDS_PER_MINUTE}
+          category={category}
+          deepFocus={deepFocus}
+          socksReward={socksReward}
           onFinish={handleFocusFinish}
           onCancel={() => setScreen('home')}
           onInterrupt={() => setScreen('failed')}
@@ -239,12 +256,26 @@ export default function App() {
 }
 
 // ===== HALAMAN 1: HOME =====
-function Home({ minutes, setMinutes, owned, onStart, onProgress, onRoom }) {
+function Home({
+  minutes,
+  setMinutes,
+  category,
+  deepFocus,
+  socksReward,
+  onPreferenceChange,
+  owned,
+  onStart,
+  onProgress,
+  onRoom,
+}) {
+  const [durationInput, setDurationInput] = useState(String(minutes))
   const sessions = loadSessions()
   const todayCount = sessions.filter((s) => isToday(s.date)).length
   const totalMinutes = sessions.reduce((a, s) => a + s.minutes, 0)
   const streak = calcStreak(sessions)
   const coins = getCoins(owned)
+
+  useEffect(() => setDurationInput(String(minutes)), [minutes])
 
   return (
     <div className="screen">
@@ -265,6 +296,89 @@ function Home({ minutes, setMinutes, owned, onStart, onProgress, onRoom }) {
           </button>
         ))}
       </div>
+
+      <section className="focus-options" aria-label="Pengaturan sesi fokus">
+        <div className="duration-heading">
+          <label htmlFor="focus-duration">Durasi fokus</label>
+          <div className="duration-stepper">
+            <button
+              className="stepper-btn"
+              type="button"
+              aria-label="Kurangi satu menit"
+              onClick={() => setMinutes(minutes - 1)}
+            >
+              −
+            </button>
+            <input
+              id="focus-duration"
+              type="number"
+              min="1"
+              max="180"
+              value={durationInput}
+              onChange={(event) => {
+                const value = event.target.value
+                setDurationInput(value)
+                if (value !== '' && Number.isFinite(Number(value))) setMinutes(value)
+              }}
+              onBlur={() => {
+                const value = clampFocusMinutes(durationInput)
+                setDurationInput(String(value))
+                setMinutes(value)
+              }}
+              aria-describedby="duration-range"
+            />
+            <span>menit</span>
+            <button
+              className="stepper-btn"
+              type="button"
+              aria-label="Tambah satu menit"
+              onClick={() => setMinutes(minutes + 1)}
+            >
+              +
+            </button>
+          </div>
+        </div>
+        <input
+          className="duration-slider"
+          type="range"
+          min="1"
+          max="180"
+          step="1"
+          value={minutes}
+          onChange={(event) => setMinutes(event.target.value)}
+          aria-label="Atur durasi fokus"
+        />
+        <small id="duration-range" className="option-hint">1–180 menit</small>
+
+        <label className="option-label" htmlFor="focus-category">Kategori fokus</label>
+        <select
+          id="focus-category"
+          value={category}
+          onChange={(event) => onPreferenceChange({ category: event.target.value })}
+        >
+          <option>Belajar</option>
+          <option>Membaca</option>
+          <option>Pekerjaan</option>
+          <option>Lainnya</option>
+        </select>
+
+        <label className="toggle-option">
+          <input
+            type="checkbox"
+            checked={deepFocus}
+            onChange={(event) => onPreferenceChange({ deepFocus: event.target.checked })}
+          />
+          <span><b>Deep Focus</b><small>Keluar dari aplikasi akan mengakhiri sesi</small></span>
+        </label>
+        <label className="toggle-option">
+          <input
+            type="checkbox"
+            checked={socksReward}
+            onChange={(event) => onPreferenceChange({ socksReward: event.target.checked })}
+          />
+          <span><b>Reward kaus kaki 🧦</b><small>Tampilkan pilihan reward di sesi ini</small></span>
+        </label>
+      </section>
 
       <button className="btn primary" onClick={onStart}>
         Start Focus
@@ -287,7 +401,16 @@ function Home({ minutes, setMinutes, owned, onStart, onProgress, onRoom }) {
 }
 
 // ===== HALAMAN 2: FOCUS SESSION (dan juga istirahat) =====
-function Timer({ mode, totalSeconds, onFinish, onCancel, onInterrupt }) {
+function Timer({
+  mode,
+  totalSeconds,
+  category,
+  deepFocus,
+  socksReward,
+  onFinish,
+  onCancel,
+  onInterrupt,
+}) {
   const [ms, setMs] = useState(totalSeconds * 1000)
   const [paused, setPaused] = useState(false)
   const msRef = useRef(ms) // sisa waktu terakhir (dipakai saat resume)
@@ -331,13 +454,13 @@ function Timer({ mode, totalSeconds, onFinish, onCancel, onInterrupt }) {
       hiddenAt = null
       const timeIsUp = endRef.current !== null && Date.now() >= endRef.current
       // Kalau waktu sudah habis selama pergi, biarkan countdown menyelesaikan sesi
-      if (!timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt()
+      if (deepFocus && !timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt()
     }
 
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, paused])
+  }, [mode, paused, deepFocus])
 
   const secs = Math.ceil(ms / 1000)
   const mm = String(Math.floor(secs / 60)).padStart(2, '0')
@@ -351,6 +474,13 @@ function Timer({ mode, totalSeconds, onFinish, onCancel, onInterrupt }) {
   return (
     <div className="screen">
       <h2>{isBreak ? 'Istirahat' : 'Focus Session'}</h2>
+      {!isBreak && (
+        <div className="session-modifiers">
+          <span>{category}</span>
+          {deepFocus && <span>Deep Focus</span>}
+          {socksReward && <span>🧦 Reward</span>}
+        </div>
+      )}
       <Mochi mood={mood} altMood={altMood} messages={messages} />
       <div className="time">
         {mm}:{ss}
@@ -361,7 +491,7 @@ function Timer({ mode, totalSeconds, onFinish, onCancel, onInterrupt }) {
           {paused ? 'Resume' : 'Pause'}
         </button>
         <button className="btn ghost" onClick={onCancel}>
-          {isBreak ? 'Skip' : 'End Session'}
+          {isBreak ? 'Skip' : 'Back'}
         </button>
       </div>
     </div>
