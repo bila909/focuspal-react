@@ -4,6 +4,20 @@ import {
   loadFocusPreferences,
   saveFocusPreferences,
 } from './focusPreferences'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import {
+  consumePendingInterruption,
+  getGuardPermissions,
+  isAndroidNative,
+  onFocusInterrupted,
+  openDndSettings,
+  openOverlaySettings,
+  openUsageAccessSettings,
+  requestNotificationPermission,
+  startNativeFocus,
+  stopNativeFocus,
+} from './focusGuard'
+import { playAlarm, prepareAlarm } from './alarm'
 
 // ===== PENGATURAN =====
 // Ubah ke 1 untuk tes cepat (25 "menit" jadi 25 detik). Kembalikan ke 60 setelah tes.
@@ -14,14 +28,24 @@ const OPTIONS = [15, 25, 45]
 const SESSIONS_KEY = 'focuspal_sessions'
 const ITEMS_KEY = 'focuspal_items'
 
-const MOCHI = {
-  idle: '/mochi/mochi_idle.png',
-  focus: '/mochi/mochi_focus.png',
-  happy: '/mochi/mochi_happy.png',
-  disturbed: '/mochi/mochi_disturbed.png',
-  rest: '/mochi/mochi_rest.png',
-  reward: '/mochi/mochi_reward.png',
+// ===== KARAKTER (bisa dibuka pakai koin) =====
+// Gambar tiap karakter ada di public/<id>/<id>_<pose>.png
+// pose: idle, focus, happy, disturbed, rest, reward
+// Mau nambah karakter baru: taruh foldernya di public, lalu tambah satu baris di sini.
+const CHARACTERS = [
+  { id: 'mochi', name: 'Mochi', price: 0 },
+  { id: 'mochi-biru', name: 'Mochi Biru', price: 200 },
+  { id: 'mochi-pink', name: 'Mochi Pink', price: 250 },
+  { id: 'mochi-peach', name: 'Mochi Peach', price: 300 },
+]
+const CHARS_KEY = 'focuspal_chars' // karakter yang sudah dimiliki
+const CHAR_KEY = 'focuspal_char' // karakter yang sedang dipakai
+
+function charImg(id, pose) {
+  return `/${id}/${id}_${pose}.png`
 }
+
+const CharContext = createContext('mochi')
 
 // Dekorasi yang bisa dibeli di toko
 const ITEMS = [
@@ -37,27 +61,27 @@ const ITEMS = [
 
 // Kalimat-kalimat Mochi
 const SAYS = {
-  home: ['Halo! Ayo belajar bareng~', 'Hari ini mau fokus berapa lama?', 'Aku udah siap nih! 📚'],
+  home: ['Halo! Ayo belajar bareng~', 'Hari ini mau fokus berapa lama?', 'Aku udah siap nih!'],
   focus: [
-    'Semangat! Aku nemenin kamu 📖',
+    'Semangat! Aku nemenin kamu',
     'Dikit lagi, kamu pasti bisa!',
-    'HP-nya jangan dilirik dulu ya 👀',
-    'Kamu keren banget hari ini ✨',
+    'HP-nya jangan dilirik dulu ya',
+    'Kamu keren banget hari ini',
   ],
   paused: [
-    'Yah... kok berhenti? 😢',
+    'Yah... kok berhenti?',
     'Ayo lanjut dong, jangan lama-lama...',
-    'Aku capek nunggu nih 😤',
+    'Aku capek nunggu nih',
     'Resume yuk, tinggal dikit lagi!',
   ],
-  rest: ['Zzz... istirahat yang cukup ya', 'Regangin badan dulu 🙆', 'Minum air dulu gih 💧'],
-  done: ['Yeay! Kamu hebat! 🎉', 'Aku bangga sama kamu!', 'Nih bintang buat kamu ⭐'],
+  rest: ['Zzz... istirahat yang cukup ya', 'Regangin badan dulu', 'Minum air dulu gih'],
+  done: ['Yeay! Kamu hebat!', 'Aku bangga sama kamu!', 'Nih bintang buat kamu'],
   failed: [
-    'Kamu pergi ninggalin aku... 😢',
+    'Kamu pergi ninggalin aku...',
     'Aku sedih, jarum rajutku jatuh...',
     'Gapapa, coba lagi ya. Aku tunggu.',
   ],
-  room: ['Ini kamarku! Bagus kan? 🏠', 'Beli dekorasi biar kamarku makin lucu~'],
+  room: ['Ini kamarku! Bagus kan?', 'Beli dekorasi biar kamarku makin lucu~'],
 }
 
 // ===== PENYIMPANAN =====
@@ -99,10 +123,37 @@ function isToday(iso) {
 }
 
 // Koin sisa = semua poin yang didapat - harga barang yang sudah dibeli
+function loadChars() {
+  try {
+    const list = JSON.parse(localStorage.getItem(CHARS_KEY))
+    return Array.isArray(list) && list.length ? list : ['mochi']
+  } catch {
+    return ['mochi']
+  }
+}
+
+function saveChars(ids) {
+  localStorage.setItem(CHARS_KEY, JSON.stringify(ids))
+}
+
+function loadSelectedChar() {
+  const id = localStorage.getItem(CHAR_KEY)
+  return loadChars().includes(id) ? id : 'mochi'
+}
+
+function saveSelectedChar(id) {
+  localStorage.setItem(CHAR_KEY, id)
+}
+
+// Koin sisa = semua poin - harga dekorasi - harga karakter yang dibeli
 function getCoins(owned) {
   const earned = loadSessions().reduce((a, s) => a + s.points, 0)
-  const spent = owned.reduce((a, id) => a + (ITEMS.find((i) => i.id === id)?.price || 0), 0)
-  return earned - spent
+  const spentItems = owned.reduce((a, id) => a + (ITEMS.find((i) => i.id === id)?.price || 0), 0)
+  const spentChars = loadChars().reduce(
+    (a, id) => a + (CHARACTERS.find((c) => c.id === id)?.price || 0),
+    0,
+  )
+  return earned - spentItems - spentChars
 }
 
 // Streak = berapa hari berturut-turut ada sesi
@@ -123,6 +174,8 @@ function calcStreak(list) {
 // altMood  : pose selingan (muncul sebentar tiap 5 detik, misal angkat tangan)
 // messages : kalimat di balon chat, ganti tiap 4 detik
 function Mochi({ mood, size = 190, messages = [], altMood = null }) {
+  const charId = useContext(CharContext)
+  const char = CHARACTERS.find((c) => c.id === charId) || CHARACTERS[0]
   const [msgIndex, setMsgIndex] = useState(0)
   const [showAlt, setShowAlt] = useState(false)
 
@@ -157,13 +210,13 @@ function Mochi({ mood, size = 190, messages = [], altMood = null }) {
           {messages[msgIndex % messages.length]}
         </div>
       )}
-      <img key={shown} className={'mochi ' + shown} src={MOCHI[shown]} alt={`Mochi ${shown}`} width={size} />
+      <img key={shown} className={'mochi ' + shown} src={charImg(char.id, shown)} alt={`${char.name} ${shown}`} width={size} />
     </div>
   )
 }
 
 // ===== APLIKASI UTAMA =====
-export default function App() {
+function AppMain({ ownedChars, setOwnedChars, charId, setCharId }) {
   // home | focus | done | failed | break | progress | room
   const [screen, setScreen] = useState('home')
   const [focusPreferences, setFocusPreferences] = useState(loadFocusPreferences)
@@ -174,8 +227,55 @@ export default function App() {
   function updateFocusPreferences(patch) {
     setFocusPreferences((current) => saveFocusPreferences({ ...current, ...patch }))
   }
+  const [guardStatus, setGuardStatus] = useState(null)
+  const [pinningEnabled, setPinningEnabled] = useState(true)
+  const [failInfo, setFailInfo] = useState(null)
+  const [showGuardSetup, setShowGuardSetup] = useState(false)
+
+  const android = isAndroidNative()
+
+  const refreshGuardStatus = useCallback(() => {
+    if (!android) return
+    getGuardPermissions()
+      .then((status) => setGuardStatus(status))
+      .catch(() => {})
+  }, [android])
+
+  useEffect(() => {
+    refreshGuardStatus()
+    if (!android) return
+    function onVis() {
+      if (!document.hidden) refreshGuardStatus()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [android, refreshGuardStatus])
+
+  function startFocusSession() {
+    prepareAlarm() // izinkan suara alarm (dipanggil dari klik tombol)
+    setFailInfo(null)
+    setShowGuardSetup(false)
+    if (android) {
+      startNativeFocus({
+        durationSeconds: minutes * SECONDS_PER_MINUTE,
+        enablePinning: pinningEnabled,
+      }).catch(() => {})
+    }
+    setScreen('focus')
+  }
+
+  function handleStartClick() {
+    if (android && (!guardStatus?.hasDndPermission || !guardStatus?.hasUsagePermission)) {
+      setShowGuardSetup(true)
+      return
+    }
+    startFocusSession()
+  }
 
   function handleFocusFinish() {
+    if (android) {
+      stopNativeFocus().catch(() => {})
+    }
     const session = {
       date: new Date().toISOString(),
       minutes,
@@ -186,11 +286,41 @@ export default function App() {
     setScreen('done')
   }
 
+  function handleFocusCancel() {
+    if (android) {
+      stopNativeFocus().catch(() => {})
+    }
+    setScreen('home')
+  }
+
+  function handleFocusInterrupt(info) {
+    if (android) {
+      stopNativeFocus().catch(() => {})
+    }
+    setFailInfo(info || null)
+    setScreen('failed')
+  }
+
   function handleBuy(item) {
     if (owned.includes(item.id) || getCoins(owned) < item.price) return
     const next = [...owned, item.id]
     saveItems(next)
     setOwned(next)
+  }
+
+  function handleBuyChar(c) {
+    if (ownedChars.includes(c.id) || getCoins(owned) < c.price) return
+    const next = [...ownedChars, c.id]
+    saveChars(next)
+    setOwnedChars(next)
+    saveSelectedChar(c.id)
+    setCharId(c.id)
+  }
+
+  function handleSelectChar(c) {
+    if (!ownedChars.includes(c.id)) return
+    saveSelectedChar(c.id)
+    setCharId(c.id)
   }
 
   return (
@@ -204,9 +334,25 @@ export default function App() {
           socksReward={socksReward}
           onPreferenceChange={updateFocusPreferences}
           owned={owned}
-          onStart={() => setScreen('focus')}
+          android={android}
+          guardStatus={guardStatus}
+          pinningEnabled={pinningEnabled}
+          setPinningEnabled={setPinningEnabled}
+          onOpenSetup={() => setShowGuardSetup(true)}
+          onStart={handleStartClick}
           onProgress={() => setScreen('progress')}
           onRoom={() => setScreen('room')}
+        />
+      )}
+
+      {showGuardSetup && (
+        <GuardSetupModal
+          guardStatus={guardStatus}
+          pinningEnabled={pinningEnabled}
+          setPinningEnabled={setPinningEnabled}
+          onRefresh={refreshGuardStatus}
+          onContinue={startFocusSession}
+          onClose={() => setShowGuardSetup(false)}
         />
       )}
 
@@ -218,9 +364,11 @@ export default function App() {
           category={category}
           deepFocus={deepFocus}
           socksReward={socksReward}
+          android={android}
+          dndActive={Boolean(guardStatus?.hasDndPermission)}
           onFinish={handleFocusFinish}
-          onCancel={() => setScreen('home')}
-          onInterrupt={() => setScreen('failed')}
+          onCancel={handleFocusCancel}
+          onInterrupt={handleFocusInterrupt}
         />
       )}
 
@@ -233,7 +381,11 @@ export default function App() {
       )}
 
       {screen === 'failed' && (
-        <Failed onRetry={() => setScreen('focus')} onHome={() => setScreen('home')} />
+        <Failed
+          failInfo={failInfo}
+          onRetry={startFocusSession}
+          onHome={() => setScreen('home')}
+        />
       )}
 
       {screen === 'break' && (
@@ -241,7 +393,12 @@ export default function App() {
           key="break"
           mode="break"
           totalSeconds={BREAK_MINUTES * SECONDS_PER_MINUTE}
-          onFinish={() => setScreen('home')}
+          android={android}
+          dndActive={false}
+          onFinish={() => {
+            playAlarm()
+            setScreen('home')
+          }}
           onCancel={() => setScreen('home')}
         />
       )}
@@ -249,9 +406,33 @@ export default function App() {
       {screen === 'progress' && <Progress owned={owned} onBack={() => setScreen('home')} />}
 
       {screen === 'room' && (
-        <Room owned={owned} onBuy={handleBuy} onBack={() => setScreen('home')} />
+        <Room
+          owned={owned}
+          onBuy={handleBuy}
+          ownedChars={ownedChars}
+          charId={charId}
+          onBuyChar={handleBuyChar}
+          onSelectChar={handleSelectChar}
+          onBack={() => setScreen('home')}
+        />
       )}
     </div>
+  )
+}
+
+export default function App() {
+  const [ownedChars, setOwnedChars] = useState(loadChars)
+  const [charId, setCharId] = useState(loadSelectedChar)
+
+  return (
+    <CharContext.Provider value={charId}>
+      <AppMain
+        ownedChars={ownedChars}
+        setOwnedChars={setOwnedChars}
+        charId={charId}
+        setCharId={setCharId}
+      />
+    </CharContext.Provider>
   )
 }
 
@@ -269,6 +450,19 @@ function Home({
   onRoom,
 }) {
   const [durationInput, setDurationInput] = useState(String(minutes))
+function Home({
+  minutes,
+  setMinutes,
+  owned,
+  android,
+  guardStatus,
+  pinningEnabled,
+  setPinningEnabled,
+  onOpenSetup,
+  onStart,
+  onProgress,
+  onRoom,
+}) {
   const sessions = loadSessions()
   const todayCount = sessions.filter((s) => isToday(s.date)).length
   const totalMinutes = sessions.reduce((a, s) => a + s.minutes, 0)
@@ -276,12 +470,13 @@ function Home({
   const coins = getCoins(owned)
 
   useEffect(() => setDurationInput(String(minutes)), [minutes])
+  const ready = Boolean(guardStatus?.hasDndPermission && guardStatus?.hasUsagePermission)
 
   return (
     <div className="screen">
       <h1 className="logo">FocusPal 🌱</h1>
       <div className="coins">
-        🔥 {streak} hari &nbsp;·&nbsp; ⭐ {coins} koin
+         {streak} hari &nbsp;·&nbsp; {coins} koin
       </div>
       <Mochi mood="idle" altMood="happy" messages={SAYS.home} />
 
@@ -384,17 +579,138 @@ function Home({
         Start Focus
       </button>
 
+      {android && (
+        <div className="guard-banner">
+          <div className="guard-row">
+            <span>Fokus Guard Android</span>
+            <span className={'badge ' + (ready ? 'ok' : 'warn')}>
+              {ready ? 'Siap' : 'Perlu Izin'}
+            </span>
+          </div>
+          <label className="guard-toggle">
+            <input
+              type="checkbox"
+              checked={pinningEnabled}
+              onChange={(e) => setPinningEnabled(e.target.checked)}
+            />
+            <span>Kunci layar di FocusPal (Screen Pinning)</span>
+          </label>
+          <button className="btn small ghost" onClick={onOpenSetup}>
+            Atur Izin Blokir Notifikasi & App
+          </button>
+        </div>
+      )}
+
       <div className="summary">
         Hari ini: <b>{todayCount}</b> sesi · Total: <b>{totalMinutes}</b> menit
       </div>
 
       <div className="row">
         <button className="btn ghost" onClick={onRoom}>
-          Ruang Mochi 🏠
+          Ruang Mochi
         </button>
         <button className="btn ghost" onClick={onProgress}>
           Progress
         </button>
+      </div>
+    </div>
+  )
+}
+
+// ===== MODAL PENGATURAN IZIN ANDROID =====
+function GuardSetupModal({
+  guardStatus,
+  pinningEnabled,
+  setPinningEnabled,
+  onRefresh,
+  onContinue,
+  onClose,
+}) {
+  const hasDnd = Boolean(guardStatus?.hasDndPermission)
+  const hasUsage = Boolean(guardStatus?.hasUsagePermission)
+  const hasNotif = Boolean(guardStatus?.hasNotificationPermission)
+  const hasOverlay = Boolean(guardStatus?.hasOverlayPermission)
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal">
+        <h3>Izin Fokus Guard Android</h3>
+        <p className="caption">
+          Aktifkan izin ini agar FocusPal bisa membungkam notifikasi aplikasi lain dan membatalkan
+          sesi otomatis jika kamu nekat membuka aplikasi lain.
+        </p>
+
+        <div className="perm-list">
+          <div className="perm-item">
+            <div>
+              <b>Jangan Ganggu (DND)</b>
+              <small>Membungkam notifikasi aplikasi lain saat fokus</small>
+            </div>
+            <button
+              className={'btn small ' + (hasDnd ? 'ghost' : 'primary')}
+              onClick={() => openDndSettings()}
+            >
+              {hasDnd ? 'Aktif ✓' : 'Aktifkan'}
+            </button>
+          </div>
+
+          <div className="perm-item">
+            <div>
+              <b>Akses Penggunaan App</b>
+              <small>Mendeteksi jika kamu membuka aplikasi lain</small>
+            </div>
+            <button
+              className={'btn small ' + (hasUsage ? 'ghost' : 'primary')}
+              onClick={() => openUsageAccessSettings()}
+            >
+              {hasUsage ? 'Aktif ✓' : 'Aktifkan'}
+            </button>
+          </div>
+
+          <div className="perm-item">
+            <div>
+              <b>Izin Notifikasi</b>
+              <small>Menampilkan status fokus & peringatan batal</small>
+            </div>
+            <button
+              className={'btn small ' + (hasNotif ? 'ghost' : 'primary')}
+              onClick={() => requestNotificationPermission().then(onRefresh)}
+            >
+              {hasNotif ? 'Aktif ✓' : 'Izinkan'}
+            </button>
+          </div>
+
+          <div className="perm-item">
+            <div>
+              <b>Tampil di Atas App Lain</b>
+              <small>Opsional: menarik kembali ke layar gagal jika keluar</small>
+            </div>
+            <button
+              className={'btn small ' + (hasOverlay ? 'ghost' : 'primary')}
+              onClick={() => openOverlaySettings()}
+            >
+              {hasOverlay ? 'Aktif ✓' : 'Atur'}
+            </button>
+          </div>
+        </div>
+
+        <label className="guard-toggle">
+          <input
+            type="checkbox"
+            checked={pinningEnabled}
+            onChange={(e) => setPinningEnabled(e.target.checked)}
+          />
+          <span>Kunci layar di FocusPal saat mulai (Screen Pinning)</span>
+        </label>
+
+        <div className="row">
+          <button className="btn primary" onClick={onContinue}>
+            {hasDnd && hasUsage ? 'Mulai Fokus' : 'Tetap Mulai'}
+          </button>
+          <button className="btn ghost" onClick={onClose}>
+            Tutup
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -411,10 +727,12 @@ function Timer({
   onCancel,
   onInterrupt,
 }) {
+function Timer({ mode, totalSeconds, android, dndActive, onFinish, onCancel, onInterrupt }) {
   const [ms, setMs] = useState(totalSeconds * 1000)
   const [paused, setPaused] = useState(false)
   const msRef = useRef(ms) // sisa waktu terakhir (dipakai saat resume)
   const endRef = useRef(null) // waktu selesai
+  const interruptedRef = useRef(false)
 
   // Countdown
   useEffect(() => {
@@ -439,9 +757,47 @@ function Timer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paused])
 
-  // Deteksi pergi dari tab/aplikasi saat fokus (versi web dari Deep Focus)
+  // Deteksi native Android: jika user nekat membuka aplikasi lain / keluar dari pin
   useEffect(() => {
-    if (mode !== 'focus' || paused) return
+    if (mode !== 'focus' || !android) return
+    let active = true
+    let removeListener = () => {}
+
+    function triggerOnce(info) {
+      if (!active || interruptedRef.current) return
+      interruptedRef.current = true
+      onInterrupt?.(info)
+    }
+
+    onFocusInterrupted((info) => triggerOnce(info)).then((unsub) => {
+      if (!active) {
+        unsub()
+      } else {
+        removeListener = unsub
+      }
+    })
+
+    function onResumeCheck() {
+      if (document.hidden) return
+      consumePendingInterruption()
+        .then((res) => {
+          if (res?.interrupted) triggerOnce(res)
+        })
+        .catch(() => {})
+    }
+
+    document.addEventListener('visibilitychange', onResumeCheck)
+    return () => {
+      active = false
+      removeListener()
+      document.removeEventListener('visibilitychange', onResumeCheck)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, android])
+
+  // Deteksi pergi dari tab di mode web browser (fallback non-Android)
+  useEffect(() => {
+    if (mode !== 'focus' || paused || android) return
     let hiddenAt = null
 
     function onVisibility() {
@@ -455,12 +811,14 @@ function Timer({
       const timeIsUp = endRef.current !== null && Date.now() >= endRef.current
       // Kalau waktu sudah habis selama pergi, biarkan countdown menyelesaikan sesi
       if (deepFocus && !timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt()
+      if (!timeIsUp && away > AWAY_LIMIT_SECONDS) onInterrupt?.({ reason: 'left_tab' })
     }
 
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, paused, deepFocus])
+  }, [mode, paused, android])
 
   const secs = Math.ceil(ms / 1000)
   const mm = String(Math.floor(secs / 60)).padStart(2, '0')
@@ -479,6 +837,11 @@ function Timer({
           <span>{category}</span>
           {deepFocus && <span>Deep Focus</span>}
           {socksReward && <span>🧦 Reward</span>}
+        </div>
+      )}
+      {!isBreak && android && (
+        <div className="guard-pill">
+          {dndActive ? 'Notifikasi dibungkam · Fokus dijaga' : 'Fokus dijaga Android'}
         </div>
       )}
       <Mochi mood={mood} altMood={altMood} messages={messages} />
@@ -500,12 +863,18 @@ function Timer({
 
 // ===== HALAMAN 3: SESSION COMPLETED =====
 function Done({ session, onHome, onBreak }) {
+  // Bunyikan alarm saat sesi selesai (tunda sebentar biar mode Jangan Ganggu sempat dimatikan)
+  useEffect(() => {
+    const t = setTimeout(playAlarm, 700)
+    return () => clearTimeout(t)
+  }, [])
+
   return (
     <div className="screen">
-      <h2>Sesi berhasil! 🎉</h2>
+      <h2>Sesi berhasil!</h2>
       <Mochi mood="reward" altMood="happy" messages={SAYS.done} />
       <p className="caption">Durasi fokus: {session.minutes} menit</p>
-      <div className="reward">+{session.points} poin ⭐</div>
+      <div className="reward">+{session.points} poin</div>
 
       <div className="row">
         <button className="btn primary" onClick={onHome}>
@@ -520,14 +889,23 @@ function Done({ session, onHome, onBreak }) {
 }
 
 // ===== HALAMAN: SESI GAGAL (kabur dari aplikasi) =====
-function Failed({ onRetry, onHome }) {
+function Failed({ failInfo, onRetry, onHome }) {
+  let detail = `Kamu meninggalkan aplikasi lebih dari ${AWAY_LIMIT_SECONDS} detik, jadi sesi ini nggak dapat poin.`
+  if (failInfo?.appName) {
+    detail = `Kamu membuka ${failInfo.appName} saat fokus berlangsung, jadi timer dibatalkan dan kamu tidak mendapat hadiah.`
+  } else if (failInfo?.reason === 'unpinned') {
+    detail =
+      'Kamu melepas kunci layar (unpin) saat fokus berlangsung, jadi timer dibatalkan dan kamu tidak mendapat hadiah.'
+  } else if (failInfo?.reason === 'left_app' || failInfo?.reason === 'app_closed') {
+    detail =
+      'Kamu keluar dari FocusPal saat fokus berlangsung, jadi timer dibatalkan dan kamu tidak mendapat hadiah.'
+  }
+
   return (
     <div className="screen">
-      <h2>Sesi terhenti 😢</h2>
+      <h2>Sesi terhenti</h2>
       <Mochi mood="disturbed" messages={SAYS.failed} />
-      <p className="caption">
-        Kamu meninggalkan aplikasi lebih dari {AWAY_LIMIT_SECONDS} detik, jadi sesi ini nggak dapat poin.
-      </p>
+      <p className="caption">{detail}</p>
       <div className="row">
         <button className="btn primary" onClick={onRetry}>
           Coba lagi
@@ -540,25 +918,105 @@ function Failed({ onRetry, onHome }) {
   )
 }
 
+// ===== KAMAR MOCHI (dekorasi diletakkan di tempat yang masuk akal) =====
+// kind : hang = digantung di langit-langit, wall = menempel di dinding,
+//        shelf = di atas rak, table = di atas meja, floor = di lantai
+// x, y : posisi dalam persen. y = garis tempat benda berdiri (bagian bawah benda)
+const SCENE = {
+  lamp: { kind: 'hang', x: 22, y: 27, size: 38 },
+  frame: { kind: 'wall', x: 44, y: 25, size: 44 },
+  books: { kind: 'shelf', x: 66, y: 40, size: 32 },
+  trophy: { kind: 'shelf', x: 87, y: 40, size: 32 },
+  clock: { kind: 'table', x: 79, y: 70, size: 30 },
+  cake: { kind: 'table', x: 91, y: 70, size: 30 },
+  plant: { kind: 'floor', x: 11, y: 90, size: 52 },
+  yarn: { kind: 'floor', x: 28, y: 94, size: 34 },
+}
+
+function RoomScene({ owned }) {
+  return (
+    <div className={'scene' + (owned.includes('lamp') ? ' lit' : '')}>
+      <div className="scene-wall" />
+      <div className="scene-floor" />
+      <div className="scene-baseboard" />
+      {owned.includes('lamp') && <div className="scene-glow" />}
+
+      {/* Perabot tetap: rak dinding, meja kecil, karpet */}
+      <div className="scene-plank" />
+      <div className="scene-table">
+        <span className="t-top" />
+        <span className="t-leg l" />
+        <span className="t-leg r" />
+      </div>
+      <div className="scene-rug" />
+
+      {/* Dekorasi: yang belum dibeli tampil samar sebagai petunjuk tempatnya */}
+      {ITEMS.map((item) => {
+        const s = SCENE[item.id]
+        if (!s) return null
+        const has = owned.includes(item.id)
+        const style =
+          s.kind === 'hang'
+            ? { left: s.x + '%', top: 0, height: s.y + '%', fontSize: s.size }
+            : { left: s.x + '%', top: s.y + '%', fontSize: s.size }
+        return (
+          <div
+            key={item.id}
+            className={'sitem k-' + s.kind + (has ? ' own' : ' ghost')}
+            style={style}
+            title={item.name}
+          >
+            {s.kind === 'hang' && <span className="cord" />}
+            <span className="emo">{item.emoji}</span>
+          </div>
+        )
+      })}
+
+      <div className="scene-mochi">
+        <Mochi mood="idle" altMood="happy" size={110} messages={SAYS.room} />
+      </div>
+    </div>
+  )
+}
+
 // ===== HALAMAN: RUANG MOCHI + TOKO =====
-function Room({ owned, onBuy, onBack }) {
+function Room({ owned, onBuy, ownedChars, charId, onBuyChar, onSelectChar, onBack }) {
   const coins = getCoins(owned)
 
   return (
     <div className="screen top">
-      <h2>Ruang Mochi 🏠</h2>
-      <div className="coins">⭐ {coins} koin</div>
+      <h2>Ruang Mochi</h2>
+      <div className="coins">{coins} koin</div>
 
-      <div className="room">
-        <div className="shelf">
-          {owned.length === 0 && <span className="empty">Kamar masih kosong...</span>}
-          {owned.map((id) => (
-            <span key={id} className="deco">
-              {ITEMS.find((i) => i.id === id)?.emoji}
-            </span>
-          ))}
-        </div>
-        <Mochi mood="idle" altMood="happy" size={120} messages={SAYS.room} />
+      <RoomScene owned={owned} />
+      {owned.length === 0 && (
+        <p className="caption">Kamarnya masih kosong. Beli dekorasi di toko ya ✨</p>
+      )}
+
+      <h3>Karakter</h3>
+      <div className="chars">
+        {CHARACTERS.map((c) => {
+          const has = ownedChars.includes(c.id)
+          const active = charId === c.id
+          const canBuy = coins >= c.price
+          return (
+            <div className={'char-card' + (active ? ' active' : '') + (has ? '' : ' locked')} key={c.id}>
+              <img src={charImg(c.id, 'idle')} alt={c.name} />
+              <b>{c.name}</b>
+              {active ? (
+                <span className="tag">Dipakai ✓</span>
+              ) : has ? (
+                <button className="btn small primary" onClick={() => onSelectChar(c)}>
+                  Pakai
+                </button>
+              ) : (
+                <button className="btn small primary" disabled={!canBuy} onClick={() => onBuyChar(c)}>
+                  {canBuy ? 'Beli ⭐ ' + c.price : '⭐ ' + c.price}
+                </button>
+              )}
+            </div>
+          )
+        })}
       </div>
 
       <h3>Toko</h3>
@@ -609,9 +1067,9 @@ function Progress({ owned, onBack }) {
       <div className="stats">
         <div className="stat"><b>{list.length}</b><span>Total sesi</span></div>
         <div className="stat"><b>{totalMinutes}</b><span>Total menit</span></div>
-        <div className="stat"><b>{totalPoints}</b><span>Total poin ⭐</span></div>
+        <div className="stat"><b>{totalPoints}</b><span>Total poin</span></div>
         <div className="stat"><b>{todayCount}</b><span>Sesi hari ini</span></div>
-        <div className="stat"><b>{streak} 🔥</b><span>Streak hari</span></div>
+        <div className="stat"><b>{streak}</b><span>Streak hari</span></div>
         <div className="stat"><b>{coins}</b><span>Koin sisa</span></div>
       </div>
 

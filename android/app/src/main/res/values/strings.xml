@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">FocusPal</string>
+    <string name="title_activity_main">FocusPal</string>
+    <string name="package_name">com.focuspal.app</string>
+    <string name="custom_url_scheme">com.focuspal.app</string>
+</resources>
