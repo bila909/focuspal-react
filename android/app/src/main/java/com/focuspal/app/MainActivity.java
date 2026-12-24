@@ -1,6 +1,7 @@
 package com.focuspal.app;
 
 import android.os.Bundle;
+import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -9,6 +10,18 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(FocusGuardPlugin.class);
         super.onCreate(savedInstanceState);
+
+        // Tombol/gestur back: mundur di dalam aplikasi dulu, baru keluar kalau sudah di Home
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (getBridge().getWebView().canGoBack()) {
+                    getBridge().getWebView().goBack();
+                } else {
+                    moveTaskToBack(true);
+                }
+            }
+        });
     }
 
     @Override

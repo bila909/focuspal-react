@@ -447,3 +447,49 @@ h1, h2, h3 { margin: 0; }
 .char-card.active { border-color: #8d6fd6; background: #f4eeff; }
 .char-card.locked img { filter: grayscale(0.5); opacity: 0.7; }
 .char-card .tag { font-size: 13px; font-weight: 700; color: #7c5cc4; padding: 8px 0; }
+
+/* ===== DIAL WAKTU ===== */
+.mochi-wrap { min-height: 0; }
+.dial { position: relative; width: min(250px, 75vw); aspect-ratio: 1; flex-shrink: 0; }
+.dial svg { width: 100%; height: 100%; display: block; }
+.dial svg[role='slider'] { touch-action: none; cursor: grab; border-radius: 50%; }
+.ring-track, .ring-fill { fill: none; stroke-width: 16; }
+.ring-track { stroke: #e9e1fa; }
+.ring-fill { stroke: #8d6fd6; stroke-linecap: round; }
+.knob { fill: #fff; stroke: #5b45a0; stroke-width: 4; }
+.tick { stroke: #b7a1e6; stroke-width: 2; }
+.dial-center {
+  position: absolute; inset: 0; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+.dial-input {
+  pointer-events: auto; width: 130px; border: 0; background: transparent;
+  text-align: center; font: inherit; font-size: 58px; font-weight: 800; color: #5b45a0;
+  appearance: textfield;
+}
+.dial-input::-webkit-inner-spin-button { appearance: none; }
+.dial .time { font-size: 50px; font-variant-numeric: tabular-nums; }
+
+.settings-trigger {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 14px; border: 2px solid #e4daf6; border-radius: 14px; background: #fff;
+  font: inherit; color: #5b45a0; text-align: left; cursor: pointer;
+}
+.settings-trigger > span:first-child { display: flex; flex-direction: column; }
+.settings-trigger small { color: #6b5d8f; }
+.btn.start { width: 100%; }
+.sheet-backdrop { align-items: flex-end; padding: 0; }
+.sheet.focus-options {
+  max-width: 420px; max-height: 85vh; overflow-y: auto; border: 0;
+  border-radius: 20px 20px 0 0; padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+}
+.sheet > * { flex-shrink: 0; }
+
+img.mochi.reward {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
