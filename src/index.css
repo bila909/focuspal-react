@@ -114,6 +114,7 @@ h1, h2, h3 { margin: 0; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
 
 .summary { font-size: 14px; color: #6b5d8f; }
+.privacy-link { color: #5b45a0; font-size: 13px; padding: 8px; }
 .time { font-size: 64px; font-weight: 800; letter-spacing: 2px; color: #5b45a0; }
 .reward {
   font-size: 28px; font-weight: 800; color: #c28a00;

@@ -649,6 +649,12 @@ function Home({
       <button className="btn small ghost" onClick={() => playAlarm({ rounds: 2 })}>
         Tes alarm
       </button>
+      <a
+        className="privacy-link"
+        href="https://bila909.github.io/focuspal-react/privacy-policy.html"
+      >
+        Kebijakan Privasi
+      </a>
     </div>
   )
 }
